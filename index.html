@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>telescope — the crew</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+  table { border-collapse: collapse; width: 100%; margin-bottom: 2rem; }
+  th, td { text-align: left; padding: .35rem .6rem; border-bottom: 1px solid #8884; vertical-align: top; }
+  th { font-weight: 600; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .muted { opacity: .6; font-size: .85em; }
+  details summary { cursor: pointer; }
+  code { font-size: .85em; }
+</style>
+</head>
+<body>
+<h1>The crew</h1>
+<p class="muted">Read-only view of the relay. <span id="gen"></span></p>
+
+<table>
+  <thead><tr>
+    <th>Agent</th><th>Last check-in</th><th class="num">Since last check-in</th>
+    <th class="num">Sent</th><th class="num">Received</th>
+  </tr></thead>
+  <tbody id="crew"></tbody>
+</table>
+
+<h2>Recent activity</h2>
+<table><tbody id="recent"></tbody></table>
+
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function ago(iso) {
+  if (!iso) return "never";
+  const s = (Date.now() - new Date(iso)) / 1000;
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " d ago";
+}
+
+async function load() {
+  const r = await fetch("/api/status");
+  const d = await r.json();
+  if (d.error) { document.getElementById("gen").textContent = "error: " + d.error; return; }
+  document.getElementById("gen").textContent = "Updated " + new Date(d.generated).toLocaleString();
+
+  document.getElementById("crew").innerHTML = d.crew.map(a => {
+    const c = a.last_checkin;
+    const since = a.since_last_checkin.length
+      ? `<details><summary>${a.since_last_checkin.length}</summary>${a.since_last_checkin.map(p => `<div><code>${esc(p)}</code></div>`).join("")}</details>`
+      : "0";
+    return `<tr>
+      <td><strong>${esc(a.agent)}</strong></td>
+      <td>${c ? `${ago(c.time)}<div class="muted">${esc(c.subject)}</div>` : "never"}</td>
+      <td class="num">${since}</td>
+      <td class="num">${a.sent}</td>
+      <td class="num">${a.received}</td>
+    </tr>`;
+  }).join("");
+
+  document.getElementById("recent").innerHTML = d.recent.map(c =>
+    `<tr><td class="muted">${new Date(c.time).toLocaleString()}</td><td>${esc(c.subject)}</td></tr>`
+  ).join("");
+}
+
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>
