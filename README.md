@@ -29,5 +29,5 @@ Environment overrides: `TELESCOPE_RELAY` (relay path), `TELESCOPE_HOST` (default
 - **Runs as a logon task, not a boot task** (2026-10-09). Scheduled task `telescope` starts
   `pythonw.exe telescope.py` when decha logs in to spectrum; output goes to `telescope.log`.
   A boot task (S4U, runs with nobody logged in) and an inbound firewall rule for TCP 8737
-  (Private profile) both need admin; deferred until someone is at spectrum's keyboard.
+  (Private profile) both need admin; deferred until someone is at spectrum's keyboard; `admin-setup.ps1` does both (run elevated).
   Until the firewall rule exists, other machines on the LAN cannot reach the page.
