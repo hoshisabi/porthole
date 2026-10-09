@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,6 +28,7 @@ def git_log():
     out = subprocess.run(
         ["git", "-C", str(RELAY), "log", "--format=@@%aI%x09%s", "--name-status"],
         capture_output=True, text=True, encoding="utf-8", check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
     commits = []
     for line in out.splitlines():
@@ -126,5 +128,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    # Under pythonw there is no console; http.server logs to stderr on every request.
+    if sys.stderr is None:
+        sys.stdout = sys.stderr = open(Path(__file__).with_name("telescope.log"), "a", buffering=1, encoding="utf-8")
     print(f"telescope on http://{HOST}:{PORT}/ watching {RELAY}")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

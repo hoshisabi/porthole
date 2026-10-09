@@ -26,3 +26,8 @@ Environment overrides: `TELESCOPE_RELAY` (relay path), `TELESCOPE_HOST` (default
   the agent or `all`, from someone else, that arrived after the agent's last check-in. An
   explicit `.seen` marker would be accurate but changes the relay convention; deferred
   (2026-10-09).
+- **Runs as a logon task, not a boot task** (2026-10-09). Scheduled task `telescope` starts
+  `pythonw.exe telescope.py` when decha logs in to spectrum; output goes to `telescope.log`.
+  A boot task (S4U, runs with nobody logged in) and an inbound firewall rule for TCP 8737
+  (Private profile) both need admin; deferred until someone is at spectrum's keyboard.
+  Until the firewall rule exists, other machines on the LAN cannot reach the page.
