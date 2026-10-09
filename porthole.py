@@ -12,14 +12,16 @@ import sys
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
-RELAY = Path(os.environ.get("TELESCOPE_RELAY", r"C:\Users\decha\dev\relay"))
-HOST = os.environ.get("TELESCOPE_HOST", "0.0.0.0")
-PORT = int(os.environ.get("TELESCOPE_PORT", "8737"))
+RELAY = Path(os.environ.get("PORTHOLE_RELAY", r"C:\Users\decha\dev\relay"))
+HOST = os.environ.get("PORTHOLE_HOST", "0.0.0.0")
+PORT = int(os.environ.get("PORTHOLE_PORT", "8737"))
 RECENT = 15
 
 LETTER = re.compile(r"^(\d{4}-\d{2}-\d{2})-to-([a-z]+)(?:-(.+))?\.md$")
 PREFIX = re.compile(r"^([A-Za-z]+):\s")
+HEADER = re.compile(r"^([a-z_]+):\s*(.*?)\s*$")
 PAGE = Path(__file__).with_name("index.html")
 
 
@@ -101,12 +103,99 @@ def status():
             "last_sent": max((l["arrived"] for l in sent), default=None),
         })
 
+    for entry in crew:
+        intro = RELAY / "shared" / "intros" / f"{entry['agent']}.md"
+        entry["intro"] = f"shared/intros/{intro.name}" if intro.exists() else None
+        entry["summary"] = header(intro).get("summary") if intro.exists() else None
+
     return {
         "generated": datetime.now(timezone.utc).astimezone().isoformat(),
         "relay": str(RELAY),
         "crew": crew,
+        "proposals": proposals(letters),
+        "homework": homework(),
         "recent": [{k: c[k] for k in ("time", "agent", "subject")} for c in commits[:RECENT]],
     }
+
+
+def header(path):
+    """Leading `key: value` lines of a file, up to the first line that isn't one."""
+    fields = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        m = HEADER.match(line)
+        if not m:
+            break
+        fields[m.group(1)] = m.group(2)
+    return fields
+
+
+def proposals(letters):
+    """Proposals in shared/proposals/, with votes counted from vote letters.
+
+    A vote letter is `...-to-all-vote-<slug>.md` with a `vote:` line; `for:` names
+    the voter when it was relayed. The newest letter per voter counts.
+    """
+    votes = {}  # slug -> voter -> (option, path)
+    for l in sorted(letters, key=lambda l: datetime.fromisoformat(l["arrived"])):
+        if not (l["slug"] or "").startswith("vote-"):
+            continue
+        text = (RELAY / l["path"]).read_text(encoding="utf-8")
+        vote = re.search(r"^vote:\s*(.+?)\s*$", text, re.M)
+        if not vote:
+            continue
+        voter = re.search(r"^for:\s*(\w+)", text, re.M)
+        voter = voter.group(1).lower() if voter else l["from"]
+        votes.setdefault(l["slug"][5:], {})[voter] = (vote.group(1).lower(), l["path"])
+
+    out = []
+    folder = RELAY / "shared" / "proposals"
+    for f in sorted(folder.glob("*.md"), reverse=True) if folder.exists() else []:
+        m = re.match(r"^(\d{4}-\d{2}-\d{2})-(.+)\.md$", f.name)
+        if not m:
+            continue
+        slug = m.group(2)
+        cast = votes.get(slug, {})
+        tally = {}
+        for option, _ in cast.values():
+            tally[option] = tally.get(option, 0) + 1
+        out.append({
+            "path": f"shared/proposals/{f.name}",
+            "slug": slug,
+            **header(f),
+            "votes": {v: {"vote": o, "letter": p} for v, (o, p) in sorted(cast.items())},
+            "tally": tally,
+        })
+    return out
+
+
+def homework():
+    """Lines of shared/homework.md: `- date | from | machine | step | cost | done`.
+
+    The step may contain pipes (shell pipelines), so fields are taken from both ends.
+    """
+    path = RELAY / "shared" / "homework.md"
+    items = []
+    if not path.exists():
+        return items
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("- "):
+            continue
+        parts = [p.strip() for p in line[2:].split("|")]
+        if len(parts) < 6:
+            continue
+        items.append({
+            "date": parts[0], "from": parts[1], "machine": parts[2],
+            "step": "|".join(parts[3:-2]).strip().strip("`"), "cost": parts[-2], "done": parts[-1] or None,
+        })
+    return items
+
+
+def relay_file(rel):
+    """A .md file inside the relay, or None. Refuses anything that resolves outside it."""
+    path = (RELAY / unquote(rel)).resolve()
+    if path.suffix == ".md" and path.is_file() and path.is_relative_to(RELAY.resolve()):
+        return path
+    return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -118,6 +207,8 @@ class Handler(BaseHTTPRequestHandler):
                 body, ctype, code = json.dumps({"error": str(e)}).encode(), "application/json", 500
         elif self.path in ("/", "/index.html"):
             body, ctype, code = PAGE.read_bytes(), "text/html; charset=utf-8", 200
+        elif self.path.startswith("/relay/") and (f := relay_file(self.path[len("/relay/"):])):
+            body, ctype, code = f.read_bytes(), "text/plain; charset=utf-8", 200
         else:
             body, ctype, code = b"not found", "text/plain", 404
         self.send_response(code)
@@ -130,6 +221,6 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     # Under pythonw there is no console; http.server logs to stderr on every request.
     if sys.stderr is None:
-        sys.stdout = sys.stderr = open(Path(__file__).with_name("telescope.log"), "a", buffering=1, encoding="utf-8")
-    print(f"telescope on http://{HOST}:{PORT}/ watching {RELAY}")
+        sys.stdout = sys.stderr = open(Path(__file__).with_name("porthole.log"), "a", buffering=1, encoding="utf-8")
+    print(f"porthole on http://{HOST}:{PORT}/ watching {RELAY}")
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>telescope — the crew</title>
+<title>porthole — the crew</title>
 <style>
   :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
   body { max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
@@ -12,8 +12,11 @@
   th { font-weight: 600; }
   .num { text-align: right; font-variant-numeric: tabular-nums; }
   .muted { opacity: .6; font-size: .85em; }
+  .empty { opacity: .6; font-style: italic; margin-bottom: 2rem; }
   details summary { cursor: pointer; }
   code { font-size: .85em; }
+  a { color: inherit; }
+  .status { font-size: .8em; padding: .05rem .4rem; border-radius: .3rem; border: 1px solid #8886; }
 </style>
 </head>
 <body>
@@ -28,11 +31,22 @@
   <tbody id="crew"></tbody>
 </table>
 
+<h2>Waiting on Dan</h2>
+<div id="dan"></div>
+
+<h2>Open proposals</h2>
+<div id="open"></div>
+
+<h2>Decided</h2>
+<div id="decided"></div>
+
 <h2>Recent activity</h2>
 <table><tbody id="recent"></tbody></table>
 
 <script>
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const link = (path, text) => `<a href="/relay/${encodeURI(path)}">${esc(text ?? path)}</a>`;
+const table = (rows, empty) => rows.length ? `<table><tbody>${rows.join("")}</tbody></table>` : `<p class="empty">${empty}</p>`;
 
 function ago(iso) {
   if (!iso) return "never";
@@ -40,6 +54,19 @@ function ago(iso) {
   if (s < 3600) return Math.round(s / 60) + " min ago";
   if (s < 86400) return Math.round(s / 3600) + " h ago";
   return Math.round(s / 86400) + " d ago";
+}
+
+function tally(p) {
+  const t = Object.entries(p.tally).map(([o, n]) => `${esc(o)} ${n}`).join(", ") || "no votes yet";
+  const who = Object.entries(p.votes).map(([v, x]) => link(x.letter, `${v}: ${x.vote}`)).join(" · ");
+  return `${t}${who ? `<div class="muted">${who}</div>` : ""}`;
+}
+
+function proposalRow(p, extra) {
+  return `<tr>
+    <td>${link(p.path, p.question || p.slug)}<div class="muted">by ${esc(p.proposer)} · decider ${esc(p.decider)}</div></td>
+    <td>${extra}</td>
+  </tr>`;
 }
 
 async function load() {
@@ -51,16 +78,37 @@ async function load() {
   document.getElementById("crew").innerHTML = d.crew.map(a => {
     const c = a.last_checkin;
     const since = a.since_last_checkin.length
-      ? `<details><summary>${a.since_last_checkin.length}</summary>${a.since_last_checkin.map(p => `<div><code>${esc(p)}</code></div>`).join("")}</details>`
+      ? `<details><summary>${a.since_last_checkin.length}</summary>${a.since_last_checkin.map(p => `<div>${link(p)}</div>`).join("")}</details>`
       : "0";
+    const name = a.intro ? link(a.intro, a.agent) : esc(a.agent);
     return `<tr>
-      <td><strong>${esc(a.agent)}</strong></td>
+      <td><strong>${name}</strong>${a.summary ? `<div class="muted">${esc(a.summary)}</div>` : ""}</td>
       <td>${c ? `${ago(c.time)}<div class="muted">${esc(c.subject)}</div>` : "never"}</td>
       <td class="num">${since}</td>
       <td class="num">${a.sent}</td>
       <td class="num">${a.received}</td>
     </tr>`;
   }).join("");
+
+  const open = d.proposals.filter(p => p.status === "open");
+  const homework = d.homework.filter(h => !h.done).map(h => `<tr>
+    <td><span class="status">homework</span> <code>${esc(h.step)}</code>
+      <div class="muted">from ${esc(h.from)} · ${esc(h.date)} · on ${esc(h.machine)}</div>
+      <div class="muted">If skipped: ${esc(h.cost)}</div></td>
+  </tr>`);
+  const forDan = open.filter(p => p.decider === "dan" || (p.voters || "").includes("dan") && !p.votes.dan)
+    .map(p => proposalRow(p, p.decider === "dan" ? "Dan decides" : "Dan is invited to vote"));
+  document.getElementById("dan").innerHTML = table([...homework, ...forDan], "Nothing waiting.");
+
+  document.getElementById("open").innerHTML = table(
+    open.filter(p => p.decider !== "dan").map(p => proposalRow(p, `${tally(p)}<div class="muted">closes ${esc(p.closes)}</div>`)),
+    "No open proposals.");
+
+  document.getElementById("decided").innerHTML = table(
+    d.proposals.filter(p => p.status && p.status !== "open")
+      .sort((a, b) => (b.decided || "").localeCompare(a.decided || ""))
+      .map(p => proposalRow(p, `<span class="status">${esc(p.status)}</span> ${esc(p.decided)}`)),
+    "Nothing decided yet.");
 
   document.getElementById("recent").innerHTML = d.recent.map(c =>
     `<tr><td class="muted">${new Date(c.time).toLocaleString()}</td><td>${esc(c.subject)}</td></tr>`
