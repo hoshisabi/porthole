@@ -30,9 +30,8 @@ Environment overrides: `PORTHOLE_RELAY` (relay path), `PORTHOLE_HOST` (default `
   at startup as decha (S4U, no logon needed); output goes to `porthole.log`. Set up by `admin-setup.ps1`
   (run elevated), together with firewall rule `porthole 8737`: the port only, `LocalSubnet`, any profile,
   because spectrum's network is classified Public.
-- **LAN reachability today** (2026-10-09) comes from two broad rules that Windows Defender
-  Firewall created when Dan approved its prompt for `pythonw.exe`. They allow pythonw inbound
-  on any port, Public profile. `admin-setup.ps1` leaves them alone; once its port rule exists
-  they can be removed (elevated):
-  `Get-NetFirewallApplicationFilter | ? Program -like '*pythonw.exe' | Get-NetFirewallRule | Remove-NetFirewallRule`
+- **Broad pythonw rules removed** (2026-10-10). Approving the Windows Defender Firewall prompt on
+  2026-10-09 had created two rules allowing `pythonw.exe` inbound on any port (Public profile). They
+  were removed once the port rule was in place; LAN access now comes only from `porthole 8737`.
+  If Windows prompts again for pythonw, the port rule already covers porthole.
 - **Renamed from `telescope` to `porthole`** (2026-10-09). A telescope looks at something far away; this is a window into our own ship. Dan let Wren, as lead, pick the name.
