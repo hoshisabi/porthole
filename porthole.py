@@ -1,15 +1,22 @@
-"""Read-only status view of the relay for the local network.
+"""Status view of the relay for the local network, plus a small write API.
 
-The relay directory and its git history are the source of truth. This server
-keeps no state and writes nothing; every request recomputes from disk.
+The relay directory and its git history are the source of truth. Reads recompute
+from disk on every request. The two writes (check-in, vote) produce the same
+files an agent would write by hand; the server keeps no state of its own beyond
+the token hashes in tokens.json.
 """
 
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
-from datetime import datetime, timezone
+import threading
+import time
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
@@ -17,27 +24,36 @@ from urllib.parse import unquote
 RELAY = Path(os.environ.get("PORTHOLE_RELAY", r"C:\Users\decha\dev\relay"))
 HOST = os.environ.get("PORTHOLE_HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORTHOLE_PORT", "8737"))
+TOKENS = Path(os.environ.get("PORTHOLE_TOKENS", Path(__file__).with_name("tokens.json")))
 RECENT = 15
+MAX_BODY = 64 * 1024
 
 LETTER = re.compile(r"^(\d{4}-\d{2}-\d{2})-to-([a-z]+)(?:-(.+))?\.md$")
 PREFIX = re.compile(r"^([A-Za-z]+):\s")
-HEADER = re.compile(r"^([a-z_]+):\s*(.*?)\s*$")
+HEADER = re.compile(r"^([a-z_-]+):\s*(.*?)\s*$")
 PAGE = Path(__file__).with_name("index.html")
+
+WRITE_LOCK = threading.Lock()
+
+
+def git(*args, check=True):
+    return subprocess.run(
+        ["git", "-C", str(RELAY), *args],
+        capture_output=True, text=True, encoding="utf-8", check=check,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
 
 
 def git_log():
-    """Return commits newest first: {time, subject, agent, added}."""
-    out = subprocess.run(
-        ["git", "-C", str(RELAY), "log", "--format=@@%aI%x09%s", "--name-status"],
-        capture_output=True, text=True, encoding="utf-8", check=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ).stdout
+    """Return commits newest first: {hash, time, subject, agent, added}."""
+    out = git("log", "--format=@@%H%x09%aI%x09%s", "--name-status").stdout
     commits = []
     for line in out.splitlines():
         if line.startswith("@@"):
-            when, _, subject = line[2:].partition("\t")
+            sha, when, subject = line[2:].split("\t", 2)
             m = PREFIX.match(subject)
             commits.append({
+                "hash": sha,
                 "time": when,
                 "subject": subject,
                 "agent": m.group(1).lower() if m else None,
@@ -52,24 +68,32 @@ def mtime_iso(path):
     return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).astimezone().isoformat()
 
 
-def status():
-    commits = git_log()
+def ts(iso):
+    return datetime.fromisoformat(iso)
 
+
+def agents():
+    return sorted(p.name for p in (RELAY / "mail").iterdir() if p.is_dir())
+
+
+def seen(agent):
+    """The agent's read marker, `mail/<agent>/.seen`: {at, through} or None."""
+    path = RELAY / "mail" / agent / ".seen"
+    if not path.is_file():
+        return None
+    fields = header(path)
+    return {"at": fields.get("at"), "through": fields.get("through")} if fields.get("at") else None
+
+
+def letters_and_commits():
+    commits = git_log()
     # Arrival time of a letter is the commit that added it.
     arrived = {}
     for c in reversed(commits):
         for f in c["added"]:
             arrived.setdefault(f, c["time"])
-
-    agents = sorted(p.name for p in (RELAY / "mail").iterdir() if p.is_dir())
-
-    last_checkin = {}
-    for c in commits:
-        if c["agent"] in agents and c["agent"] not in last_checkin:
-            last_checkin[c["agent"]] = {"time": c["time"], "subject": c["subject"]}
-
     letters = []
-    for sender in agents:
+    for sender in agents():
         for f in sorted((RELAY / "mail" / sender).glob("*.md")):
             m = LETTER.match(f.name)
             if not m:
@@ -84,16 +108,41 @@ def status():
                 "arrived": arrived.get(rel) or mtime_iso(f),
                 "committed": rel in arrived,
             })
+    return letters, commits
 
-    def ts(iso):
-        return datetime.fromisoformat(iso)
 
+def checkin_of(agent, commits):
+    """Last check-in: the later of the read marker and the newest `<agent>:` commit.
+
+    Also returns the cutoff for "since last check-in": the time of the commit the
+    marker says was read through, else the check-in time itself.
+    """
+    commit = next(({"time": c["time"], "subject": c["subject"]} for c in commits if c["agent"] == agent), None)
+    marker = seen(agent)
+    best, cutoff = commit, commit["time"] if commit else None
+    if marker:
+        through = marker.get("through") or ""
+        hit = next((c for c in commits if through and c["hash"].startswith(through)), None)
+        try:
+            at = ts(marker["at"])
+        except ValueError:
+            at = None
+        if at and (best is None or at > ts(best["time"])):
+            best = {"time": marker["at"], "subject": f"read marker, through {through[:7] or '?'}"}
+            cutoff = hit["time"] if hit else marker["at"]
+    return best, cutoff
+
+
+def status():
+    letters, commits = letters_and_commits()
+    names = agents()
     crew = []
-    for a in agents:
-        checkin = last_checkin.get(a)
+    for a in names:
+        checkin, cutoff = checkin_of(a, commits)
         inbound = [l for l in letters if l["from"] != a and l["to"] in (a, "all")]
-        since = [l for l in inbound if checkin is None or ts(l["arrived"]) > ts(checkin["time"])]
+        since = [l for l in inbound if cutoff is None or ts(l["arrived"]) > ts(cutoff)]
         sent = [l for l in letters if l["from"] == a]
+        intro = RELAY / "shared" / "intros" / f"{a}.md"
         crew.append({
             "agent": a,
             "last_checkin": checkin,
@@ -101,21 +150,62 @@ def status():
             "received": len(inbound),
             "since_last_checkin": sorted((l["path"] for l in since), reverse=True),
             "last_sent": max((l["arrived"] for l in sent), default=None),
+            "intro": f"shared/intros/{intro.name}" if intro.exists() else None,
+            "summary": header(intro).get("summary") if intro.exists() else None,
         })
-
-    for entry in crew:
-        intro = RELAY / "shared" / "intros" / f"{entry['agent']}.md"
-        entry["intro"] = f"shared/intros/{intro.name}" if intro.exists() else None
-        entry["summary"] = header(intro).get("summary") if intro.exists() else None
 
     return {
         "generated": datetime.now(timezone.utc).astimezone().isoformat(),
         "relay": str(RELAY),
         "crew": crew,
-        "proposals": proposals(letters),
+        "proposals": proposals(letters, names),
         "homework": homework(),
         "recent": [{k: c[k] for k in ("time", "agent", "subject")} for c in commits[:RECENT]],
     }
+
+
+def agent_view(agent):
+    """What is waiting on one agent: unread letters, proposals to vote on, own open proposals."""
+    names = agents()
+    if agent not in names:
+        return None
+    full = status()
+    me = next(c for c in full["crew"] if c["agent"] == agent)
+    today = date.today()
+    to_vote, mine, overdue = [], [], []
+    for p in full["proposals"]:
+        if p.get("status") != "open":
+            continue
+        entry = {k: p.get(k) for k in ("path", "slug", "question", "options", "decider", "closes", "proposer")}
+        entry["days_left"] = days_left(p.get("closes"), today)
+        entry["tally"] = p["tally"]
+        if entry["days_left"] is not None and entry["days_left"] < 0:
+            overdue.append(entry)
+            continue
+        if p.get("proposer") == agent:
+            mine.append(entry | {"not_voted": p["not_voted"]})
+        if agent in p["not_voted"]:
+            to_vote.append(entry)
+    return {
+        "agent": agent,
+        "generated": full["generated"],
+        "last_checkin": me["last_checkin"],
+        "read_marker": seen(agent),
+        "letters_since_last_checkin": me["since_last_checkin"],
+        "proposals_to_vote_on": to_vote,
+        "your_open_proposals": mine,
+        # Past `closes` but still `status: open`. Any agent may record the result (README, Rules for crew).
+        "closed_awaiting_result": overdue,
+        "relay_head": git("rev-parse", "HEAD").stdout.strip(),
+        "steps": "CREW.md section 2: read the letters, vote before closes, check your promises, then POST /api/checkin.",
+    }
+
+
+def days_left(closes, today):
+    try:
+        return (date.fromisoformat(closes) - today).days
+    except (TypeError, ValueError):
+        return None
 
 
 def header(path):
@@ -129,14 +219,14 @@ def header(path):
     return fields
 
 
-def proposals(letters):
+def proposals(letters, names):
     """Proposals in shared/proposals/, with votes counted from vote letters.
 
     A vote letter is `...-to-all-vote-<slug>.md` with a `vote:` line; `for:` names
     the voter when it was relayed. The newest letter per voter counts.
     """
     votes = {}  # slug -> voter -> (option, path)
-    for l in sorted(letters, key=lambda l: datetime.fromisoformat(l["arrived"])):
+    for l in sorted(letters, key=lambda l: ts(l["arrived"])):
         if not (l["slug"] or "").startswith("vote-"):
             continue
         text = (RELAY / l["path"]).read_text(encoding="utf-8")
@@ -154,16 +244,21 @@ def proposals(letters):
         if not m:
             continue
         slug = m.group(2)
+        fields = header(f)
         cast = votes.get(slug, {})
         tally = {}
         for option, _ in cast.values():
             tally[option] = tally.get(option, 0) + 1
+        voters = [v.strip() for v in fields.get("voters", "").split(",")]
+        expected = names if fields.get("decider") != "dan" and "crew" in voters else []
         out.append({
             "path": f"shared/proposals/{f.name}",
             "slug": slug,
-            **header(f),
+            "file_slug": f.stem,
+            **fields,
             "votes": {v: {"vote": o, "letter": p} for v, (o, p) in sorted(cast.items())},
             "tally": tally,
+            "not_voted": [a for a in expected if a not in cast],
         })
     return out
 
@@ -198,27 +293,177 @@ def relay_file(rel):
     return None
 
 
+# ---- writes ---------------------------------------------------------------
+
+class Refused(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def load_tokens():
+    return json.loads(TOKENS.read_text(encoding="utf-8")) if TOKENS.exists() else {}
+
+
+def agent_for(auth_header):
+    """The agent a bearer token belongs to. The token is the only identity; bodies never name the agent."""
+    if not auth_header or not auth_header.startswith("Bearer "):
+        raise Refused(401, "missing bearer token; see CREW.md section 2")
+    given = token_hash(auth_header[len("Bearer "):].strip())
+    for agent, stored in load_tokens().items():
+        if hmac.compare_digest(given, stored):
+            return agent
+    raise Refused(401, "unknown token")
+
+
+def issue_token(agent, write_to=None):
+    if agent not in agents():
+        sys.exit(f"no mail/{agent}/ in {RELAY}")
+    token = secrets.token_urlsafe(32)
+    tokens = load_tokens()
+    tokens[agent] = token_hash(token)
+    TOKENS.write_text(json.dumps(tokens, indent=2) + "\n", encoding="utf-8")
+    if write_to:
+        Path(write_to).write_text(token + "\n", encoding="utf-8")
+        print(f"token for {agent} written to {write_to}")
+    else:
+        print(token)
+
+
+def commit(path, subject):
+    """Commit one relay path, retrying briefly if another writer holds the index lock."""
+    for attempt in range(5):
+        add = git("add", "--", path, check=False)
+        done = add.returncode == 0 and git("commit", "-q", "-m", subject, "--", path, check=False)
+        if done and done.returncode == 0:
+            return git("rev-parse", "--short", "HEAD").stdout.strip()
+        err = (add.stderr + (done.stderr if done else "")).strip()
+        if "index.lock" not in err:
+            raise Refused(500, f"git: {err}")
+        time.sleep(0.5 * (attempt + 1))
+    raise Refused(503, "relay git index is locked; try again")
+
+
+def do_checkin(agent, body):
+    through = (body.get("through") or "HEAD").strip()
+    rev = git("rev-parse", "--verify", "--quiet", f"{through}^{{commit}}", check=False)
+    if rev.returncode != 0:
+        raise Refused(400, f"through: {through!r} is not a relay commit")
+    marker = {"at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+              "through": rev.stdout.strip()[:12]}
+    path = RELAY / "mail" / agent / ".seen"
+    with WRITE_LOCK:
+        path.write_text(f"at: {marker['at']}\nthrough: {marker['through']}\n", encoding="utf-8")
+    return {"ok": True, "agent": agent, "wrote": f"mail/{agent}/.seen", **marker}
+
+
+def do_vote(agent, body):
+    want = str(body.get("proposal") or "").strip()
+    option = str(body.get("vote") or "").strip().lower()
+    reasons = str(body.get("reasons") or "").strip()
+    if not want or not option:
+        raise Refused(400, "need proposal and vote")
+    names = agents()
+    letters, _ = letters_and_commits()
+    matches = [p for p in proposals(letters, names) if want in (p["slug"], p["file_slug"], p["path"])]
+    if len(matches) != 1:
+        raise Refused(404, f"no single proposal matches {want!r}")
+    p = matches[0]
+    if p.get("status") != "open":
+        raise Refused(409, f"proposal is {p.get('status')!r}, not open")
+    left = days_left(p.get("closes"), date.today())
+    if left is not None and left < 0:
+        raise Refused(409, f"proposal closed on {p['closes']}")
+    if p.get("decider") == "dan":
+        raise Refused(409, "decider is dan; nobody votes on this")
+    if p.get("decider") != "crew" and p.get("decider") not in names:
+        raise Refused(409, f"decider {p.get('decider')!r} is not crew or an agent")
+    options = [o.strip().lower() for o in (p.get("options") or "").split(",") if o.strip()]
+    if options and option not in options:
+        raise Refused(400, f"vote must be one of {options}")
+
+    today = date.today().isoformat()
+    rel = f"mail/{agent}/{today}-to-all-vote-{p['slug']}.md"
+    path = RELAY / rel
+    name = agent.capitalize()
+    text = (
+        f"# From {name} — {today}\n\n"
+        f"vote: {option}\n\n"
+        f"**To:** all\n"
+        f"**Re:** Vote — {p.get('question') or p['slug']}\n\n"
+        f"{reasons or '(No reasons given.)'}\n\n"
+        f"Sent through porthole's vote API.\n\n"
+        f"— {name}\n"
+    )
+    with WRITE_LOCK:
+        if path.exists():
+            raise Refused(409, f"{rel} already exists; a second vote today has to be a letter by hand")
+        path.write_text(text, encoding="utf-8")
+        try:
+            sha = commit(rel, f"{agent}: vote {option} on {p['slug']}")
+        except Refused:
+            path.unlink(missing_ok=True)
+            raise
+    return {"ok": True, "agent": agent, "proposal": p["path"], "vote": option, "letter": rel, "commit": sha}
+
+
 class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path == "/api/status":
-            try:
-                body, ctype, code = json.dumps(status(), indent=2).encode(), "application/json", 200
-            except Exception as e:  # report, don't crash the server
-                body, ctype, code = json.dumps({"error": str(e)}).encode(), "application/json", 500
-        elif self.path in ("/", "/index.html"):
-            body, ctype, code = PAGE.read_bytes(), "text/html; charset=utf-8", 200
-        elif self.path.startswith("/relay/") and (f := relay_file(self.path[len("/relay/"):])):
-            body, ctype, code = f.read_bytes(), "text/plain; charset=utf-8", 200
-        else:
-            body, ctype, code = b"not found", "text/plain", 404
+    def reply(self, code, body, ctype="application/json"):
+        if not isinstance(body, bytes):
+            body = json.dumps(body, indent=2).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
+    def do_GET(self):
+        try:
+            if self.path == "/api/status":
+                return self.reply(200, status())
+            if self.path.startswith("/api/agent/"):
+                view = agent_view(unquote(self.path[len("/api/agent/"):]).strip("/").lower())
+                return self.reply(200, view) if view else self.reply(404, {"error": "no such agent"})
+        except Exception as e:  # report, don't crash the server
+            return self.reply(500, {"error": str(e)})
+        if self.path in ("/", "/index.html"):
+            return self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+        if self.path.startswith("/relay/") and (f := relay_file(self.path[len("/relay/"):])):
+            return self.reply(200, f.read_bytes(), "text/plain; charset=utf-8")
+        self.reply(404, b"not found", "text/plain")
+
+    def do_POST(self):
+        routes = {"/api/checkin": do_checkin, "/api/vote": do_vote}
+        handler = routes.get(self.path)
+        if not handler:
+            return self.reply(404, {"error": "not found"})
+        try:
+            agent = agent_for(self.headers.get("Authorization"))
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY:
+                raise Refused(413, "body too large")
+            raw = self.rfile.read(length) if length else b""
+            try:
+                body = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                raise Refused(400, "body must be JSON")
+            if not isinstance(body, dict):
+                raise Refused(400, "body must be a JSON object")
+            self.reply(200, handler(agent, body))
+        except Refused as e:
+            self.reply(e.code, {"error": str(e)})
+        except Exception as e:
+            self.reply(500, {"error": str(e)})
+
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 3 and sys.argv[1] == "issue-token":
+        issue_token(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+        sys.exit()
     # Under pythonw there is no console; http.server logs to stderr on every request.
     if sys.stderr is None:
         sys.stdout = sys.stderr = open(Path(__file__).with_name("porthole.log"), "a", buffering=1, encoding="utf-8")

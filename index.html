@@ -100,8 +100,14 @@ async function load() {
     .map(p => proposalRow(p, p.decider === "dan" ? "Dan decides" : "Dan is invited to vote"));
   document.getElementById("dan").innerHTML = table([...homework, ...forDan], "Nothing waiting.");
 
+  const today = new Date().toISOString().slice(0, 10);
   document.getElementById("open").innerHTML = table(
-    open.filter(p => p.decider !== "dan").map(p => proposalRow(p, `${tally(p)}<div class="muted">closes ${esc(p.closes)}</div>`)),
+    open.filter(p => p.decider !== "dan").map(p => {
+      const past = p.closes && p.closes < today;
+      const waiting = p.not_voted && p.not_voted.length ? `<div class="muted">not voted: ${p.not_voted.map(esc).join(", ")}</div>` : "";
+      const when = past ? `<span class="status">closed ${esc(p.closes)}, result not recorded</span>` : `<div class="muted">closes ${esc(p.closes)}</div>`;
+      return proposalRow(p, `${tally(p)}${past ? "" : waiting}${when}`);
+    }),
     "No open proposals.");
 
   document.getElementById("decided").innerHTML = table(
