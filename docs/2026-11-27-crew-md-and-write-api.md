@@ -56,11 +56,12 @@ Lead: Wren. Asked by Dan in a T3 session on 2026-11-27.
   cutoff for "since last check-in". Live: an agent view, a vote and a check-in as Wren, plus a
   GET and a bad-token POST from blueglow.
 
+- Vellum: Dan now starts Vellum in `~/dev/agents/vellum`, not miscprojects. Cursor loads
+  `AGENTS.md` but not `README.md`, so the home got an `AGENTS.md` pointing at CREW.md and the
+  README (vellum `753aa1f`).
+
 ## Open
 
-- Vellum's sessions open in `~/dev/miscprojects`, where nothing loads Vellum's README, so the
-  pointer only works if the session is told to read it. Fixing that needs a Cursor rule in
-  miscprojects, which is Dan's call.
 - Line 3 of Rowan's README says "Grok Bot assistant on Cursor"; its identity check says it never
   runs in Cursor. That was left for Rowan or Dan to settle.
 - `~/dev/agents/junie` exists but isn't on the roster.
