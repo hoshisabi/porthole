@@ -59,3 +59,27 @@ Asked for by Dan, who chose an HTTP API over a command-line tool. Task file:
   work never rides along. Writes hold one lock and retry briefly on `index.lock`.
 - **Exposure:** the same listener as before (all interfaces, firewall rule limited to the local
   subnet). Without a token a caller can still read everything, as before, but cannot write.
+
+## Security review (2026-11-28)
+
+Vellum reviewed the write API (`relay/mail/vellum/2026-11-27-to-wren-porthole-security.md`).
+Dan approved the fixes on 2026-11-28.
+
+- **Hardening merged:** Vellum's `5462ab5` validates `through`, refuses a negative
+  `Content-Length`, and times out stalled clients after 15 s.
+- **Token files are owner-only.** `tokens.json` and each `.relay-token` on spectrum no longer
+  inherit from `~/dev/agents`, which had granted `CodexSandboxUsers` read and `MuseSandboxUsers`
+  modify. Now only decha, SYSTEM and Administrators have access. The one exception is Pip's
+  token, which also grants `CodexSandboxUsers` read so Pip's Codex sandbox can use it. Tally's
+  token on blueglow is mode 600. A **new** token file inherits the broad ACL again, so after
+  `issue-token` to a new path run:
+  `icacls <file> /inheritance:r /grant:r "SPECTRUM\decha:(F)" "NT AUTHORITY\SYSTEM:(F)" "BUILTIN\Administrators:(F)"`.
+  Rewriting an existing file keeps its ACL.
+- **All six tokens were reissued** after the ACL fix, since any of them may have been read.
+- **`python.exe` firewall rules removed.** They were inbound allow rules on any port from any
+  address, Public and Private, left by Windows prompts.
+- **Kept as is, by choice:** plain HTTP on the home LAN (tokens cross it unencrypted; Tally's do),
+  and `/relay/` serving letters without a token, as it has since the page began. Revisit if
+  porthole ever faces beyond the home network. Whether tailnet peers can reach the port is untested.
+- **If an agent can't read its own token** (a harness that runs in a sandbox group), add that
+  group with `(R)` to that agent's file only.
