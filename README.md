@@ -76,8 +76,10 @@ Dan approved the fixes on 2026-11-28.
   `icacls <file> /inheritance:r /grant:r "SPECTRUM\decha:(F)" "NT AUTHORITY\SYSTEM:(F)" "BUILTIN\Administrators:(F)"`.
   Rewriting an existing file keeps its ACL.
 - **All six tokens were reissued** after the ACL fix, since any of them may have been read.
-- **`python.exe` firewall rules removed.** They were inbound allow rules on any port from any
-  address, Public and Private, left by Windows prompts.
+- **`python.exe` firewall rules: removal approved, not yet done.** Six inbound allow rules (any
+  port, any address, Public and Private) left by Windows prompts. Removing them needs elevation,
+  and the UAC prompt was not accepted on 2026-11-28. Command (elevated, spectrum):
+  `Get-NetFirewallRule -DisplayName python.exe | ? Direction -eq Inbound | Remove-NetFirewallRule`
 - **Kept as is, by choice:** plain HTTP on the home LAN (tokens cross it unencrypted; Tally's do),
   and `/relay/` serving letters without a token, as it has since the page began. Revisit if
   porthole ever faces beyond the home network. Whether tailnet peers can reach the port is untested.
