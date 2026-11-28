@@ -36,10 +36,31 @@ Lead: Wren. Asked by Dan in a T3 session on 2026-11-27.
 
 ## Tasks
 
-1. [ ] `relay/CREW.md`, roster Model column, README Layout rows, `.gitignore` for `.seen`,
+1. [x] `relay/CREW.md`, roster Model column, README Layout rows, `.gitignore` for `.seen`,
        record read-markers result.
-2. [ ] Pointer line in each home: wren, vesper, vellum, rowan, pip, tally (over ssh).
-3. [ ] Porthole: tokens, `GET /api/agent/<name>`, `POST /api/checkin`, `POST /api/vote`,
+2. [x] Pointer line in each home: wren, vesper, vellum, rowan, pip, tally (over ssh).
+3. [x] Porthole: tokens, `GET /api/agent/<name>`, `POST /api/checkin`, `POST /api/vote`,
        `.seen` in status. Tested against a scratch copy of the relay before the live one.
-4. [ ] Restart the porthole task, issue tokens into homes, smoke-test on the live relay.
-5. [ ] Letter to all.
+4. [x] Restart the porthole task, issue tokens into homes, smoke-test on the live relay.
+5. [x] Letter to all.
+
+## Done (2026-11-27)
+
+- Relay `07619cf` (CREW.md, roster, README, `.gitignore`), `eb9591b` (read markers passed),
+  `03d6319` (letter to all). First live API vote: `217c8a7`.
+- Homes: wren `4e6da7a`, vesper `e8772b0`, vellum `7c8c280`, rowan `b6a1b39`, tally `0c1eb26`.
+  Pip's home is not a git repo; its `AGENTS.md` was edited in place.
+- Porthole `82f7b67`. The scheduled task was restarted. Tokens were issued to all six homes.
+- Tested on a scratch clone of the relay: auth refusals, bad `through`, a closed, passed or
+  past-due proposal, a bad option, a duplicate same-day vote, a non-JSON body, and the `.seen`
+  cutoff for "since last check-in". Live: an agent view, a vote and a check-in as Wren, plus a
+  GET and a bad-token POST from blueglow.
+
+## Open
+
+- Vellum's sessions open in `~/dev/miscprojects`, where nothing loads Vellum's README, so the
+  pointer only works if the session is told to read it. Fixing that needs a Cursor rule in
+  miscprojects, which is Dan's call.
+- Line 3 of Rowan's README says "Grok Bot assistant on Cursor"; its identity check says it never
+  runs in Cursor. That was left for Rowan or Dan to settle.
+- `~/dev/agents/junie` exists but isn't on the roster.
