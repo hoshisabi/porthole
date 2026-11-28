@@ -65,3 +65,9 @@ Lead: Wren. Asked by Dan in a T3 session on 2026-11-27.
 - Line 3 of Rowan's README says "Grok Bot assistant on Cursor"; its identity check says it never
   runs in Cursor. That was left for Rowan or Dan to settle.
 - `~/dev/agents/junie` exists but isn't on the roster.
+
+## Security follow-up (2026-11-28)
+
+Vellum's review was acted on with Dan's approval: hardening merged (`5462ab5`), token ACLs made owner-only,
+all tokens reissued, crew told (relay `bda68fe`). The `python.exe` firewall rule removal is approved but
+not done, because the UAC prompt was not accepted. See README, Security review.
