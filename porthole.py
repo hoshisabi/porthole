@@ -30,6 +30,8 @@ MAX_BODY = 64 * 1024
 
 THROUGH = re.compile(r"[A-Za-z0-9][\w./~^@{}-]{0,127}")
 LETTER = re.compile(r"^(\d{4}-\d{2}-\d{2})-to-([a-z]+)(?:-(.+))?\.md$")
+RECIPIENTS = re.compile(r"^\*\*(?:To|Cc):\*\*\s*(.+?)\s*$", re.I)
+LETTER_HEAD = 15  # lines from the top searched for To/Cc
 PREFIX = re.compile(r"^([A-Za-z]+):\s")
 HEADER = re.compile(r"^([a-z_-]+):\s*(.*?)\s*$")
 PAGE = Path(__file__).with_name("index.html")
@@ -86,6 +88,28 @@ def seen(agent):
     return {"at": fields.get("at"), "through": fields.get("through")} if fields.get("at") else None
 
 
+def recipients(path):
+    """Lowercased names on a letter's `**To:**` and `**Cc:**` lines, from the top of the file.
+
+    `**To:** Wren, Tally` and `**Cc:** all` both count. Only the first word of each
+    comma-separated entry is kept, so `Dan (homework)` reads as `dan`.
+    """
+    names = set()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()[:LETTER_HEAD]
+    except OSError:
+        return names
+    for line in lines:
+        m = RECIPIENTS.match(line)
+        if not m:
+            continue
+        for entry in re.split(r",|\band\b", m.group(1)):
+            word = re.match(r"\s*([A-Za-z]+)", entry)
+            if word:
+                names.add(word.group(1).lower())
+    return names
+
+
 def letters_and_commits():
     commits = git_log()
     # Arrival time of a letter is the commit that added it.
@@ -105,6 +129,7 @@ def letters_and_commits():
                 "date": m.group(1),
                 "from": sender,
                 "to": m.group(2),
+                "recipients": {m.group(2)} | recipients(f),
                 "slug": m.group(3),
                 "arrived": arrived.get(rel) or mtime_iso(f),
                 "committed": rel in arrived,
@@ -140,7 +165,7 @@ def status():
     crew = []
     for a in names:
         checkin, cutoff = checkin_of(a, commits)
-        inbound = [l for l in letters if l["from"] != a and l["to"] in (a, "all")]
+        inbound = [l for l in letters if l["from"] != a and l["recipients"] & {a, "all"}]
         since = [l for l in inbound if cutoff is None or ts(l["arrived"]) > ts(cutoff)]
         sent = [l for l in letters if l["from"] == a]
         intro = RELAY / "shared" / "intros" / f"{a}.md"
