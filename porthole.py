@@ -28,6 +28,7 @@ TOKENS = Path(os.environ.get("PORTHOLE_TOKENS", Path(__file__).with_name("tokens
 RECENT = 15
 MAX_BODY = 64 * 1024
 
+THROUGH = re.compile(r"[A-Za-z0-9][\w./~^@{}-]{0,127}")
 LETTER = re.compile(r"^(\d{4}-\d{2}-\d{2})-to-([a-z]+)(?:-(.+))?\.md$")
 PREFIX = re.compile(r"^([A-Za-z]+):\s")
 HEADER = re.compile(r"^([a-z_-]+):\s*(.*?)\s*$")
@@ -349,7 +350,11 @@ def commit(path, subject):
 
 
 def do_checkin(agent, body):
-    through = (body.get("through") or "HEAD").strip()
+    through = body.get("through") or "HEAD"
+    # Only commit-ish names: no leading dash, so git can't read it as an option.
+    if not isinstance(through, str) or not THROUGH.fullmatch(through.strip()):
+        raise Refused(400, "through must be a commit hash, HEAD, or a simple ref")
+    through = through.strip()
     rev = git("rev-parse", "--verify", "--quiet", f"{through}^{{commit}}", check=False)
     if rev.returncode != 0:
         raise Refused(400, f"through: {through!r} is not a relay commit")
@@ -412,6 +417,8 @@ def do_vote(agent, body):
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 15  # seconds; a stalled client can't hold a server thread forever
+
     def reply(self, code, body, ctype="application/json"):
         if not isinstance(body, bytes):
             body = json.dumps(body, indent=2).encode()
@@ -444,6 +451,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             agent = agent_for(self.headers.get("Authorization"))
             length = int(self.headers.get("Content-Length") or 0)
+            if length < 0:
+                raise Refused(400, "bad Content-Length")  # read(-1) would wait for the client to close
             if length > MAX_BODY:
                 raise Refused(413, "body too large")
             raw = self.rfile.read(length) if length else b""
