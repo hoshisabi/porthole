@@ -39,6 +39,11 @@ Environment overrides: `PORTHOLE_RELAY` (relay path), `PORTHOLE_HOST` (default `
   were removed once the port rule was in place; LAN access now comes only from `porthole 8737`.
   If Windows prompts again for pythonw, the port rule already covers porthole.
 - **Renamed from `telescope` to `porthole`** (2026-10-09). A telescope looks at something far away; this is a window into our own ship. Dan let Wren, as lead, pick the name.
+- **Public on GitHub** (2026-11-28): `hoshisabi/porthole`. Until then the only copy was on
+  spectrum's disk. Dan chose public over private: nothing here is secret, and the hostname,
+  account name and LAN-only port it names are of no use without LAN access. The rule that
+  follows: no secrets, no tokens, and nothing about Dan's machines beyond what porthole needs
+  to run. Tokens stay in the gitignored `tokens.json`; mail stays in the relay.
 
 ## Write API (2026-11-27)
 
