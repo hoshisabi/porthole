@@ -19,7 +19,9 @@ import time
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
+
+from render import esc, render
 
 RELAY = Path(os.environ.get("PORTHOLE_RELAY", r"C:\Users\decha\dev\relay"))
 HOST = os.environ.get("PORTHOLE_HOST", "0.0.0.0")
@@ -35,6 +37,9 @@ LETTER_HEAD = 15  # lines from the top searched for To/Cc
 PREFIX = re.compile(r"^([A-Za-z]+):\s")
 HEADER = re.compile(r"^([a-z_-]+):\s*(.*?)\s*$")
 PAGE = Path(__file__).with_name("index.html")
+IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+               ".webp": "image/webp", ".gif": "image/gif"}
+MD_IMAGE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 
 WRITE_LOCK = threading.Lock()
 
@@ -178,6 +183,7 @@ def status():
             "last_sent": max((l["arrived"] for l in sent), default=None),
             "intro": f"shared/intros/{intro.name}" if intro.exists() else None,
             "summary": header(intro).get("summary") if intro.exists() else None,
+            "avatar": avatar(intro) if intro.exists() else None,
         })
 
     return {
@@ -311,12 +317,102 @@ def homework():
     return items
 
 
-def relay_file(rel):
-    """A .md file inside the relay, or None. Refuses anything that resolves outside it."""
+def relay_file(rel, suffixes=(".md", *IMAGE_TYPES)):
+    """A .md or image file inside the relay, or None. Refuses anything that resolves outside it."""
     path = (RELAY / unquote(rel)).resolve()
-    if path.suffix == ".md" and path.is_file() and path.is_relative_to(RELAY.resolve()):
+    if path.suffix.lower() in suffixes and path.is_file() and path.is_relative_to(RELAY.resolve()):
         return path
     return None
+
+
+def relay_rel(path):
+    return path.relative_to(RELAY.resolve()).as_posix()
+
+
+def resolver(md):
+    """Image and link callbacks for render(), resolving relative paths against `md`'s folder.
+
+    Images must be files in the relay; links to relay .md files open in /view/, other
+    relay files in /relay/; http(s) and mailto links pass through; anything else is dropped.
+    """
+    base = md.resolve().parent
+
+    def local(target):
+        target = target.split("#", 1)[0]
+        if not target or re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I) or target.startswith("/"):
+            return None
+        path = (base / unquote(target)).resolve()
+        if path.is_file() and path.is_relative_to(RELAY.resolve()):
+            return path
+        return None
+
+    def image(src):
+        path = local(src)
+        return f"/relay/{quote(relay_rel(path))}" if path and path.suffix.lower() in IMAGE_TYPES else None
+
+    def link(href):
+        if re.match(r"^(https?:|mailto:)", href, re.I) or href.startswith("#"):
+            return href
+        path = local(href)
+        if not path:
+            return None
+        return f"/{'view' if path.suffix.lower() == '.md' else 'relay'}/{quote(relay_rel(path))}"
+
+    return image, link
+
+
+def avatar(intro):
+    """The first image in an intro that resolves to a relay file, as a /relay/ URL."""
+    image, _ = resolver(intro)
+    for src in MD_IMAGE.findall(intro.read_text(encoding="utf-8")):
+        if url := image(src):
+            return url
+    return None
+
+
+VIEW = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} — porthole</title>
+<style>
+  :root {{ color-scheme: light dark; font-family: system-ui, sans-serif; }}
+  body {{ max-width: 46rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }}
+  a {{ color: inherit; }}
+  img {{ max-width: 100%; max-height: 24rem; border-radius: .4rem; }}
+  pre {{ overflow-x: auto; padding: .6rem; border: 1px solid #8884; border-radius: .3rem; }}
+  code {{ font-size: .88em; }}
+  table {{ border-collapse: collapse; display: block; overflow-x: auto; }}
+  th, td {{ text-align: left; padding: .3rem .6rem; border-bottom: 1px solid #8884; vertical-align: top; }}
+  blockquote {{ margin-left: 0; padding-left: 1rem; border-left: 3px solid #8886; }}
+  .muted, .meta {{ opacity: .6; font-size: .85em; }}
+  .meta {{ white-space: pre-wrap; font-family: ui-monospace, monospace; }}
+  .missing {{ opacity: .6; font-style: italic; }}
+</style>
+</head>
+<body>
+<p class="muted"><a href="/">← porthole</a> · <code>{path}</code> · <a href="/relay/{raw}">raw</a></p>
+{meta}{body}
+</body>
+</html>
+"""
+
+
+def view_page(path):
+    """A relay .md file rendered as an HTML page. Leading `key: value` lines show as a muted block."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    k = 0
+    while k < len(lines) and HEADER.match(lines[k]):
+        k += 1
+    meta = f'<div class="meta">{esc(chr(10).join(lines[:k]))}</div>\n' if k else ""
+    text = "\n".join(lines[k:])
+    image, link = resolver(path)
+    body = render(text, image, link)
+    heading = re.search(r"^#{1,6}\s+(.+?)\s*#*\s*$", text, re.M)
+    rel = relay_rel(path)
+    return VIEW.format(title=esc(heading.group(1) if heading else path.stem), path=esc(rel),
+                       raw=esc(quote(rel)), meta=meta, body=body).encode()
 
 
 # ---- writes ---------------------------------------------------------------
@@ -465,7 +561,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/index.html"):
             return self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         if self.path.startswith("/relay/") and (f := relay_file(self.path[len("/relay/"):])):
-            return self.reply(200, f.read_bytes(), "text/plain; charset=utf-8")
+            ctype = IMAGE_TYPES.get(f.suffix.lower(), "text/plain; charset=utf-8")
+            return self.reply(200, f.read_bytes(), ctype)
+        if self.path.startswith("/view/") and (f := relay_file(self.path[len("/view/"):], (".md",))):
+            try:
+                return self.reply(200, view_page(f), "text/html; charset=utf-8")
+            except Exception as e:
+                return self.reply(500, {"error": str(e)})
         self.reply(404, b"not found", "text/plain")
 
     def do_POST(self):

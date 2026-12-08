@@ -17,6 +17,9 @@
   code { font-size: .85em; }
   a { color: inherit; }
   .status { font-size: .8em; padding: .05rem .4rem; border-radius: .3rem; border: 1px solid #8886; }
+  .agent { display: flex; gap: .6rem; align-items: flex-start; }
+  .avatar { width: 3rem; height: 3rem; object-fit: cover; border-radius: 50%; flex: none; }
+  .avatar.none { display: inline-block; border: 1px dashed #8886; }
 </style>
 </head>
 <body>
@@ -45,7 +48,7 @@
 
 <script>
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const link = (path, text) => `<a href="/relay/${encodeURI(path)}">${esc(text ?? path)}</a>`;
+const link = (path, text) => `<a href="/view/${encodeURI(path)}">${esc(text ?? path)}</a>`;
 const table = (rows, empty) => rows.length ? `<table><tbody>${rows.join("")}</tbody></table>` : `<p class="empty">${empty}</p>`;
 
 function ago(iso) {
@@ -82,7 +85,8 @@ async function load() {
       : "0";
     const name = a.intro ? link(a.intro, a.agent) : esc(a.agent);
     return `<tr>
-      <td><strong>${name}</strong>${a.summary ? `<div class="muted">${esc(a.summary)}</div>` : ""}</td>
+      <td><div class="agent">${a.avatar ? `<img class="avatar" src="${esc(a.avatar)}" alt="">` : `<span class="avatar none"></span>`}
+        <div><strong>${name}</strong>${a.summary ? `<div class="muted">${esc(a.summary)}</div>` : ""}</div></div></td>
       <td>${c ? `${ago(c.time)}<div class="muted">${esc(c.subject)}</div>` : "never"}</td>
       <td class="num">${since}</td>
       <td class="num">${a.sent}</td>
