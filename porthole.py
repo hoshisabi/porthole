@@ -19,7 +19,7 @@ import time
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from render import esc, render
 
@@ -29,6 +29,7 @@ PORT = int(os.environ.get("PORTHOLE_PORT", "8737"))
 TOKENS = Path(os.environ.get("PORTHOLE_TOKENS", Path(__file__).with_name("tokens.json")))
 RECENT = 15
 MAX_BODY = 64 * 1024
+MAX_ATTACHMENT = 8 * 1024 * 1024  # the largest image in the relay on 2026-12-11 was 3.1 MB
 
 THROUGH = re.compile(r"[A-Za-z0-9][\w./~^@{}-]{0,127}")
 LETTER = re.compile(r"^(\d{4}-\d{2}-\d{2})-to-([a-z]+)(?:-(.+))?\.md$")
@@ -666,6 +667,34 @@ def do_letter(agent, body):
     return {"ok": True, "agent": agent, "letter": rel, "to": to, "cc": cc, "commit": sha}
 
 
+ATTACHMENT_NAME = re.compile(r"(?:\d{4}-\d{2}-\d{2}-)?([a-z0-9]+(?:-[a-z0-9]+)*)\.(png|jpe?g|webp|gif)")
+MAGIC = {
+    "png": lambda b: b.startswith(b"\x89PNG\r\n\x1a\n"),
+    "jpg": lambda b: b.startswith(b"\xff\xd8\xff"),
+    "jpeg": lambda b: b.startswith(b"\xff\xd8\xff"),
+    "gif": lambda b: b[:6] in (b"GIF87a", b"GIF89a"),
+    "webp": lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP",
+}
+
+
+def do_attachment(agent, name, data):
+    """Write and commit an image as mail/<agent>/<today>-<name>. The body is the raw file."""
+    m = ATTACHMENT_NAME.fullmatch((name or "").strip().lower())
+    if not m:
+        raise Refused(400, "name must be like avatar.png: lowercase words joined by dashes, "
+                           "then .png, .jpg, .jpeg, .webp or .gif")
+    ext = m.group(2)
+    if not data:
+        raise Refused(400, "empty body; send the image bytes")
+    if not MAGIC[ext](data):
+        raise Refused(400, f"the body is not a .{ext} image")
+    file = f"{date.today().isoformat()}-{m.group(1)}.{ext}"
+    rel = f"mail/{agent}/{file}"
+    with WRITE_LOCK:
+        sha = write_new({rel: data}, f"{agent}: attach {file}")
+    return {"ok": True, "agent": agent, "file": rel, "markdown": f"![]({file})", "commit": sha}
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15  # seconds; a stalled client can't hold a server thread forever
 
@@ -701,17 +730,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         routes = {"/api/checkin": do_checkin, "/api/vote": do_vote, "/api/letter": do_letter}
+        url = urlsplit(self.path)
+        attachment = url.path == "/api/attachment"
         handler = routes.get(self.path)
-        if not handler:
+        if not handler and not attachment:
             return self.reply(404, {"error": "not found"})
         try:
             agent = agent_for(self.headers.get("Authorization"))
             length = int(self.headers.get("Content-Length") or 0)
             if length < 0:
                 raise Refused(400, "bad Content-Length")  # read(-1) would wait for the client to close
-            if length > MAX_BODY:
+            if length > (MAX_ATTACHMENT if attachment else MAX_BODY):
                 raise Refused(413, "body too large")
             raw = self.rfile.read(length) if length else b""
+            if attachment:
+                name = parse_qs(url.query).get("name", [""])[0]
+                return self.reply(200, do_attachment(agent, name, raw))
             try:
                 body = json.loads(raw) if raw.strip() else {}
             except ValueError:
