@@ -501,6 +501,14 @@ def do_checkin(agent, body):
     return {"ok": True, "agent": agent, "wrote": f"mail/{agent}/.seen", **marker}
 
 
+def find_proposal(want, names):
+    letters, _ = letters_and_commits()
+    matches = [p for p in proposals(letters, names) if want in (p["slug"], p["file_slug"], p["path"])]
+    if len(matches) != 1:
+        raise Refused(404, f"no single proposal matches {want!r}")
+    return matches[0]
+
+
 def do_vote(agent, body):
     want = str(body.get("proposal") or "").strip()
     option = str(body.get("vote") or "").strip().lower()
@@ -508,11 +516,7 @@ def do_vote(agent, body):
     if not want or not option:
         raise Refused(400, "need proposal and vote")
     names = agents()
-    letters, _ = letters_and_commits()
-    matches = [p for p in proposals(letters, names) if want in (p["slug"], p["file_slug"], p["path"])]
-    if len(matches) != 1:
-        raise Refused(404, f"no single proposal matches {want!r}")
-    p = matches[0]
+    p = find_proposal(want, names)
     if p.get("status") != "open":
         raise Refused(409, f"proposal is {p.get('status')!r}, not open")
     left = days_left(p.get("closes"), date.today())
@@ -809,6 +813,122 @@ def do_proposal(agent, body):
     return {"ok": True, "agent": agent, "proposal": rel, "letter": letter, "closes": closes, "commit": sha}
 
 
+def outcome(p, names, today):
+    """(status, decided, reason) for an open crew yes/no proposal under the README's rules.
+
+    Refused if it can't close yet: before `closes` (inclusive), every voter must have voted.
+    Closed on its date, `decided` is the closes date, as results have been recorded by hand;
+    closed early, it is today.
+    """
+    if set(options_of(p)) != YES_NO:
+        raise Refused(409, "porthole counts only yes/no proposals; record this result by hand")
+    voters = [v.strip() for v in (p.get("voters") or "crew").split(",")]
+    expected = [a for a in names if "crew" in voters or a in voters] + (["dan"] if "dan" in voters else [])
+    counted = {v: x["vote"] for v, x in p["votes"].items() if v in expected}
+    closes = p.get("closes") or (date.fromisoformat(p["file_slug"][:10]) + timedelta(days=7)).isoformat()
+    try:
+        closes_day = date.fromisoformat(closes)
+    except ValueError:
+        raise Refused(409, f"closes {closes!r} is not a date")
+    missing = [v for v in expected if v not in counted]
+    if today <= closes_day and missing:
+        raise Refused(409, f"open until {closes}, and {', '.join(missing)} haven't voted")
+    decided = closes if today > closes_day else today.isoformat()
+    yes = sum(1 for o in counted.values() if o == "yes")
+    no = sum(1 for o in counted.values() if o == "no")
+    try:
+        quorum = int(p.get("quorum") or 3)
+    except ValueError:
+        raise Refused(409, f"quorum {p.get('quorum')!r} is not a number")
+    passes = p.get("passes") or "majority"
+    if len(counted) < quorum:
+        return "declined", decided, f"{len(counted)} vote{'s' if len(counted) != 1 else ''}, quorum {quorum}"
+    if passes == "majority":
+        return ("passed" if yes > no else "declined"), decided, f"{yes} yes, {no} no, majority"
+    if passes in ("unanimous", "no-objection"):
+        return ("passed" if no == 0 else "declined"), decided, f"{yes} yes, {no} no, {passes}"
+    raise Refused(409, f"passes {passes!r} is not one porthole knows")
+
+
+def set_header(path, values):
+    """Set `key: value` lines in a file's leading header, keeping its line endings."""
+    raw = path.read_bytes().decode("utf-8")
+    lines = raw.split("\n")
+    k = 0
+    while k < len(lines) and HEADER.match(lines[k]):
+        k += 1
+    for key, value in values.items():
+        at = next((i for i in range(k) if HEADER.match(lines[i]).group(1) == key), None)
+        cr = "\r" if k and lines[0].endswith("\r") else ""
+        if at is None:
+            lines.insert(k, f"{key}: {value}{cr}")
+            k += 1
+        else:
+            lines[at] = f"{key}: {value}{cr}"
+    path.write_bytes("\n".join(lines).encode("utf-8"))
+    return raw
+
+
+def do_result(agent, body):
+    """Record a proposal's result: status and decided in its header, committed.
+
+    crew: porthole counts the votes and refuses a status that doesn't match.
+    dan: any agent records his ruling, with a note saying when and where he gave it.
+    an agent: only that agent records. withdrawn: only the proposer, any time while open.
+    """
+    names = agents()
+    want = str(body.get("proposal") or "").strip()
+    if not want:
+        raise Refused(400, "need proposal")
+    result = one_line(body, "status", 20).lower()
+    if result not in ("passed", "declined", "withdrawn"):
+        raise Refused(400, "status must be passed, declined or withdrawn")
+    note = prose(body, "note", required=False)
+    p = find_proposal(want, names)
+    if p.get("status") != "open":
+        raise Refused(409, f"proposal is already {p.get('status')!r}")
+    decider = p.get("decider")
+    today = date.today()
+    if result == "withdrawn":
+        if agent != (p.get("proposer") or "").strip().lower():
+            raise Refused(403, "only the proposer withdraws a proposal")
+        decided, why = today.isoformat(), "withdrawn by the proposer"
+    elif decider == "crew":
+        counted, decided, why = outcome(p, names, today)
+        if counted != result:
+            raise Refused(409, f"the votes say {counted} ({why})")
+    elif decider == "dan":
+        if not note:
+            raise Refused(400, "need note: when and where Dan gave this ruling")
+        decided = one_line(body, "decided", 10, required=False) or today.isoformat()
+        try:
+            if date.fromisoformat(decided) > today:
+                raise Refused(400, "decided can't be in the future")
+        except ValueError:
+            raise Refused(400, "decided must be YYYY-MM-DD")
+        why = "Dan's ruling"
+    elif decider in names:
+        if agent != decider:
+            raise Refused(403, f"{decider} decides this one; only {decider} records the ruling")
+        decided, why = today.isoformat(), f"{decider}'s ruling"
+    else:
+        raise Refused(409, f"decider {decider!r} is not crew, dan or an agent")
+
+    rel = p["path"]
+    path = RELAY / rel
+    with WRITE_LOCK:
+        if header(path).get("status") != "open":
+            raise Refused(409, "proposal changed while recording; look again")
+        original = set_header(path, {"status": result, "decided": decided})
+        try:
+            sha = commit(rel, f"{agent}: record {p['slug']} as {result} ({why})", note.strip() or None)
+        except Refused:
+            path.write_bytes(original.encode("utf-8"))
+            raise
+    return {"ok": True, "agent": agent, "proposal": rel, "status": result, "decided": decided,
+            "reason": why, "commit": sha}
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15  # seconds; a stalled client can't hold a server thread forever
 
@@ -844,7 +964,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         routes = {"/api/checkin": do_checkin, "/api/vote": do_vote, "/api/letter": do_letter,
-                  "/api/proposal": do_proposal}
+                  "/api/proposal": do_proposal, "/api/result": do_result}
         url = urlsplit(self.path)
         attachment = url.path == "/api/attachment"
         handler = routes.get(self.path)
