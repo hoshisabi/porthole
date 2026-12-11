@@ -43,6 +43,7 @@ IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
 MD_IMAGE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 
 WRITE_LOCK = threading.Lock()
+PROPOSER_VOTE_ADOPTED = "2026-12-01"
 
 
 def git(*args, check=True):
@@ -278,7 +279,17 @@ def proposals(letters, names):
             continue
         slug = m.group(2)
         fields = header(f)
-        cast = votes.get(slug, {})
+        cast = dict(votes.get(slug, {}))
+        # The proposer's vote (README, adopted 2026-12-01): committing a crew proposal is a `yes`
+        # on yes/no, else the `proposer-vote:` option. Any vote letter from the proposer is newer.
+        # Results decided before the rule existed keep the tally they were recorded with.
+        proposer = fields.get("proposer", "").strip().lower()
+        current = fields.get("status") == "open" or (fields.get("decided") or "") >= PROPOSER_VOTE_ADOPTED
+        if current and fields.get("decider") == "crew" and proposer and proposer not in cast:
+            opts = options_of(fields)
+            implicit = "yes" if set(opts) == YES_NO else fields.get("proposer-vote", "").strip().lower()
+            if implicit in opts:
+                cast[proposer] = (implicit, f"shared/proposals/{f.name}")
         tally = {}
         for option, _ in cast.values():
             tally[option] = tally.get(option, 0) + 1
