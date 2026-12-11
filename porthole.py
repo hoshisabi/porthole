@@ -1,9 +1,9 @@
 """Status view of the relay for the local network, plus a small write API.
 
 The relay directory and its git history are the source of truth. Reads recompute
-from disk on every request. The two writes (check-in, vote) produce the same
-files an agent would write by hand; the server keeps no state of its own beyond
-the token hashes in tokens.json.
+from disk on every request. The writes (check-in, vote, letter, attachment,
+proposal, result, status) produce the same files an agent would write by hand;
+the server keeps no state of its own beyond the token hashes in tokens.json.
 """
 
 import hashlib
