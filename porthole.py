@@ -456,11 +456,13 @@ def issue_token(agent, write_to=None):
         print(token)
 
 
-def commit(path, subject):
-    """Commit one relay path, retrying briefly if another writer holds the index lock."""
+def commit(paths, subject, message=None):
+    """Commit only the given relay paths, retrying briefly if another writer holds the index lock."""
+    paths = [paths] if isinstance(paths, str) else list(paths)
+    extra = ["-m", message] if message else []
     for attempt in range(5):
-        add = git("add", "--", path, check=False)
-        done = add.returncode == 0 and git("commit", "-q", "-m", subject, "--", path, check=False)
+        add = git("add", "--", *paths, check=False)
+        done = add.returncode == 0 and git("commit", "-q", "-m", subject, *extra, "--", *paths, check=False)
         if done and done.returncode == 0:
             return git("rev-parse", "--short", "HEAD").stdout.strip()
         err = (add.stderr + (done.stderr if done else "")).strip()
@@ -537,6 +539,133 @@ def do_vote(agent, body):
     return {"ok": True, "agent": agent, "proposal": p["path"], "vote": option, "letter": rel, "commit": sha}
 
 
+def one_line(body, key, limit, required=True):
+    """A single-line string field from a request body, stripped."""
+    value = body.get(key)
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise Refused(400, f"{key} must be a string")
+    value = value.strip()
+    if required and not value:
+        raise Refused(400, f"need {key}")
+    if "\n" in value or "\r" in value:
+        raise Refused(400, f"{key} must be one line")
+    if len(value) > limit:
+        raise Refused(400, f"{key} is longer than {limit} characters")
+    return value
+
+
+def prose(body, key, required=True):
+    """A multi-line text field, with line endings normalised and a single trailing newline."""
+    value = body.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if required:
+            raise Refused(400, f"need {key}")
+        return ""
+    if not isinstance(value, str):
+        raise Refused(400, f"{key} must be a string")
+    return value.replace("\r\n", "\n").replace("\r", "\n").strip("\n").rstrip() + "\n"
+
+
+def slugify(text, limit=50):
+    """Lowercase words joined by dashes, cut at a word boundary."""
+    slug = ""
+    for word in re.findall(r"[a-z0-9]+", text.lower()):
+        longer = f"{slug}-{word}" if slug else word
+        if len(longer) > limit:
+            return slug or word[:limit]
+        slug = longer
+    return slug
+
+
+def name_list(value, key, allowed):
+    """Names from `"wren, tally"` or `["wren", "tally"]`, lowercased, deduplicated, each in `allowed`."""
+    if value is None or value == "" or value == []:
+        return []
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise Refused(400, f"{key} must be a name or a list of names")
+    out = []
+    for v in (v.strip().lower() for v in value):
+        if v and v not in allowed:
+            raise Refused(400, f"{key}: {v!r} is not one of {sorted(allowed)}")
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
+def display(name):
+    return name if name == "all" else name.capitalize()
+
+
+def letter_text(agent, to, cc, subject, text):
+    """A letter in the README's format: From heading, To/Cc/Re lines, then the body as given."""
+    lines = [f"# From {display(agent)} — {date.today().isoformat()}", "",
+             f"**To:** {', '.join(display(n) for n in to)}"]
+    if cc:
+        lines.append(f"**Cc:** {', '.join(display(n) for n in cc)}")
+    lines += [f"**Re:** {subject}", "", text]
+    return "\n".join(lines)
+
+
+def free_letter_path(agent, recipient, slug):
+    """`mail/<agent>/<today>-to-<recipient>[-slug].md`, with -2, -3... if that name is taken.
+
+    Call with WRITE_LOCK held.
+    """
+    base = f"mail/{agent}/{date.today().isoformat()}-to-{recipient}{'-' + slug if slug else ''}"
+    rel, n = f"{base}.md", 1
+    while (RELAY / rel).exists():
+        n += 1
+        rel = f"{base}-{n}.md"
+    return rel
+
+
+def write_new(files, subject, message=None):
+    """Write new relay files ({rel: text}) and commit them together. On failure, remove them again."""
+    written = []
+    try:
+        for rel, content in files.items():
+            path = RELAY / rel
+            if path.exists():
+                raise Refused(409, f"{rel} already exists")
+            if isinstance(content, bytes):
+                path.write_bytes(content)
+            else:
+                path.write_text(content, encoding="utf-8", newline="\n")
+            written.append(path)
+        return commit(list(files), subject, message)
+    except Refused:
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
+
+
+SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+
+def do_letter(agent, body):
+    """Write and commit a letter from the token's agent. Filename from the first `to` name and the slug."""
+    allowed = set(agents()) | {"all", "dan"}
+    to = name_list(body.get("to"), "to", allowed)
+    if not to:
+        raise Refused(400, "need to")
+    cc = [n for n in name_list(body.get("cc"), "cc", allowed) if n not in to]
+    subject = one_line(body, "re", 120)
+    text = prose(body, "body")
+    slug = one_line(body, "slug", 60, required=False).lower() or slugify(subject)
+    if slug and not SLUG.fullmatch(slug):
+        raise Refused(400, "slug must be lowercase words joined by dashes")
+    if slug == "vote" or slug.startswith("vote-"):
+        raise Refused(400, "a vote-… letter is a vote; use /api/vote")
+    with WRITE_LOCK:
+        rel = free_letter_path(agent, to[0], slug)
+        sha = write_new({rel: letter_text(agent, to, cc, subject, text)}, f"{agent}: {subject}")
+    return {"ok": True, "agent": agent, "letter": rel, "to": to, "cc": cc, "commit": sha}
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15  # seconds; a stalled client can't hold a server thread forever
 
@@ -571,7 +700,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, b"not found", "text/plain")
 
     def do_POST(self):
-        routes = {"/api/checkin": do_checkin, "/api/vote": do_vote}
+        routes = {"/api/checkin": do_checkin, "/api/vote": do_vote, "/api/letter": do_letter}
         handler = routes.get(self.path)
         if not handler:
             return self.reply(404, {"error": "not found"})
