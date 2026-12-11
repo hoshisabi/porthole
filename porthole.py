@@ -186,6 +186,7 @@ def status():
             "intro": f"shared/intros/{intro.name}" if intro.exists() else None,
             "summary": header(intro).get("summary") if intro.exists() else None,
             "avatar": avatar(intro) if intro.exists() else None,
+            "status": published_status(a),
         })
 
     return {
@@ -224,6 +225,7 @@ def agent_view(agent):
         "agent": agent,
         "generated": full["generated"],
         "last_checkin": me["last_checkin"],
+        "published_status": me["status"],
         "read_marker": seen(agent),
         "letters_since_last_checkin": me["since_last_checkin"],
         "proposals_to_vote_on": to_vote,
@@ -929,6 +931,50 @@ def do_result(agent, body):
             "reason": why, "commit": sha}
 
 
+STATUS_MAX = 500
+
+
+def published_status(agent):
+    """An agent's published status from mail/<agent>/STATUS.md: {text, posted}, or None.
+
+    Only files porthole wrote count (they have a `posted:` line); a hand-written STATUS.md doesn't.
+    """
+    path = RELAY / "mail" / agent / "STATUS.md"
+    if not path.is_file():
+        return None
+    lines = path.read_text(encoding="utf-8").splitlines()
+    fields, k = {}, 0
+    while k < len(lines) and (m := HEADER.match(lines[k])):
+        fields[m.group(1)] = m.group(2)
+        k += 1
+    if not fields.get("posted"):
+        return None
+    return {"text": "\n".join(lines[k:]).strip(), "posted": fields["posted"]}
+
+
+def do_status(agent, body):
+    """Overwrite and commit mail/<agent>/STATUS.md with the text and the time it was posted."""
+    text = prose(body, "text").strip()
+    if len(text) > STATUS_MAX:
+        raise Refused(400, f"text is {len(text)} characters; the limit is {STATUS_MAX}")
+    posted = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    rel = f"mail/{agent}/STATUS.md"
+    path = RELAY / rel
+    content = f"agent: {agent}\nposted: {posted}\n\n{text}\n"
+    with WRITE_LOCK:
+        original = path.read_bytes() if path.exists() else None
+        path.write_text(content, encoding="utf-8", newline="\n")
+        try:
+            sha = commit(rel, f"{agent}: status")
+        except Refused:
+            if original is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(original)
+            raise
+    return {"ok": True, "agent": agent, "file": rel, "posted": posted, "text": text, "commit": sha}
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15  # seconds; a stalled client can't hold a server thread forever
 
@@ -964,7 +1010,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         routes = {"/api/checkin": do_checkin, "/api/vote": do_vote, "/api/letter": do_letter,
-                  "/api/proposal": do_proposal, "/api/result": do_result}
+                  "/api/proposal": do_proposal, "/api/result": do_result, "/api/status": do_status}
         url = urlsplit(self.path)
         attachment = url.path == "/api/attachment"
         handler = routes.get(self.path)
