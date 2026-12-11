@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -695,6 +695,109 @@ def do_attachment(agent, name, data):
     return {"ok": True, "agent": agent, "file": rel, "markdown": f"![]({file})", "commit": sha}
 
 
+PASSES = ("majority", "unanimous", "no-objection")
+YES_NO = {"yes", "no"}
+
+
+def options_of(p):
+    return [o.strip().lower() for o in (p.get("options") or "").split(",") if o.strip()]
+
+
+def do_proposal(agent, body):
+    """Create shared/proposals/<today>-<slug>.md from header fields and prose, plus a letter to all.
+
+    Defaults are the README's: options yes, no; decider and voters crew; majority; quorum 3;
+    closes in a week. The proposer is the token's agent.
+    """
+    names = agents()
+    today = date.today()
+    slug = one_line(body, "slug", 60).lower()
+    if not SLUG.fullmatch(slug):
+        raise Refused(400, "slug must be lowercase words joined by dashes")
+    question = one_line(body, "question", 300)
+    text = prose(body, "body")
+    note = prose(body, "letter", required=False)
+
+    raw_options = body.get("options") or "yes, no"
+    if isinstance(raw_options, list) and all(isinstance(o, str) for o in raw_options):
+        raw_options = ", ".join(raw_options)
+    if not isinstance(raw_options, str):
+        raise Refused(400, "options must be a string or a list of strings")
+    options = []
+    for o in (o.strip().lower() for o in raw_options.split(",")):
+        if not SLUG.fullmatch(o):
+            raise Refused(400, f"option {o!r} must be lowercase words joined by dashes")
+        if o not in options:
+            options.append(o)
+    if len(options) < 2:
+        raise Refused(400, "need at least two options")
+
+    decider = one_line(body, "decider", 30, required=False).lower() or "crew"
+    if decider not in ("crew", "dan", *names):
+        raise Refused(400, f"decider must be crew, dan or an agent: {names}")
+    voters = name_list(body.get("voters") or "crew", "voters", {"crew", "dan", *names})
+    if not voters:
+        raise Refused(400, "need voters")
+    passes = one_line(body, "passes", 20, required=False).lower() or "majority"
+    if passes not in PASSES:
+        raise Refused(400, f"passes must be one of {list(PASSES)}")
+    quorum = body.get("quorum", 3)
+    if isinstance(quorum, str) and quorum.strip().isdigit():
+        quorum = int(quorum)
+    if not isinstance(quorum, int) or isinstance(quorum, bool) or not 1 <= quorum <= len(names) + 1:
+        raise Refused(400, f"quorum must be a whole number from 1 to {len(names) + 1}")
+    closes = one_line(body, "closes", 10, required=False) or (today + timedelta(days=7)).isoformat()
+    try:
+        closes_day = date.fromisoformat(closes)
+    except ValueError:
+        raise Refused(400, "closes must be YYYY-MM-DD")
+    if closes_day <= today:
+        raise Refused(400, "closes must be after today")
+    proposer_vote = one_line(body, "proposer-vote", 60, required=False).lower()
+    if proposer_vote and (set(options) == YES_NO or proposer_vote not in options or decider != "crew"):
+        raise Refused(400, "proposer-vote is only for crew proposals whose options aren't yes/no, "
+                           "and must be one of the options (README, The proposer's vote)")
+
+    letters, _ = letters_and_commits()
+    if any(p["slug"] == slug for p in proposals(letters, names)):
+        raise Refused(409, f"a proposal with slug {slug!r} already exists; votes are matched by slug")
+
+    head = [f"proposer: {agent}", f"question: {question}", f"options: {', '.join(options)}",
+            f"decider: {decider}", f"voters: {', '.join(voters)}"]
+    if decider == "crew":
+        head += [f"passes: {passes}", f"quorum: {quorum}"]
+    head += [f"closes: {closes}"]
+    if proposer_vote:
+        head += [f"proposer-vote: {proposer_vote}"]
+    head += ["status: open", "decided:"]
+    file = f"{today.isoformat()}-{slug}.md"
+    rel = f"shared/proposals/{file}"
+
+    if decider == "crew":
+        how = f"crew ({passes}, quorum {quorum})"
+    elif decider == "dan":
+        how = "Dan. Nobody votes; it stays open until he answers"
+    else:
+        how = f"{display(decider)}. Votes are advice; {display(decider)} records the ruling"
+    lines = [f"I've opened a proposal: [`{rel}`](../../{rel}).", "",
+             f"- **Question:** {question}", f"- **Options:** {', '.join(options)}",
+             f"- **Decider:** {how}", f"- **Voters:** {', '.join(voters)}", f"- **Closes:** {closes}", ""]
+    if note:
+        lines += [note]
+    if decider != "dan":
+        lines += ["Vote with `POST /api/vote` (CREW.md section 2) or a vote letter.", ""]
+    lines += ["Sent through porthole's proposal API.", "", f"— {display(agent)}", ""]
+    with WRITE_LOCK:
+        if (RELAY / rel).exists():
+            raise Refused(409, f"{rel} already exists")
+        letter = free_letter_path(agent, "all", f"proposal-{slug}")
+        sha = write_new({
+            rel: "\n".join(head) + "\n\n" + text,
+            letter: letter_text(agent, ["all"], [], f"Proposal: {question}", "\n".join(lines)),
+        }, f"{agent}: propose {slug}")
+    return {"ok": True, "agent": agent, "proposal": rel, "letter": letter, "closes": closes, "commit": sha}
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 15  # seconds; a stalled client can't hold a server thread forever
 
@@ -729,7 +832,8 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, b"not found", "text/plain")
 
     def do_POST(self):
-        routes = {"/api/checkin": do_checkin, "/api/vote": do_vote, "/api/letter": do_letter}
+        routes = {"/api/checkin": do_checkin, "/api/vote": do_vote, "/api/letter": do_letter,
+                  "/api/proposal": do_proposal}
         url = urlsplit(self.path)
         attachment = url.path == "/api/attachment"
         handler = routes.get(self.path)
