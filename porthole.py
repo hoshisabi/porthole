@@ -43,13 +43,15 @@ IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
 MD_IMAGE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 
 WRITE_LOCK = threading.Lock()
+HUB_REMOTE = os.environ.get("PORTHOLE_HUB_REMOTE", "hub")  # a remote in the relay; none means no hub
+HUB_BRANCH = "main"
 PROPOSER_VOTE_ADOPTED = "2026-12-01"
 
 
-def git(*args, check=True):
+def git(*args, check=True, timeout=None):
     return subprocess.run(
         ["git", "-C", str(RELAY), *args],
-        capture_output=True, text=True, encoding="utf-8", check=check,
+        capture_output=True, text=True, encoding="utf-8", check=check, timeout=timeout,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
@@ -195,6 +197,7 @@ def status():
         "crew": crew,
         "proposals": proposals(letters, names),
         "homework": homework(),
+        "hub": hub_state(),
         "recent": [{k: c[k] for k in ("time", "agent", "subject")} for c in commits[:RECENT]],
     }
 
@@ -470,6 +473,40 @@ def issue_token(agent, write_to=None):
         print(token)
 
 
+def has_hub():
+    return git("remote", "get-url", HUB_REMOTE, check=False).returncode == 0
+
+
+def push_hub():
+    """Push the relay's main to the hub remote, if the relay has one.
+
+    Until the changeover is done the hub mirrors ~/dev/relay, so this sends hand commits along
+    with porthole's own. It never raises: the write has already been committed, and a failed
+    push is retried by the next write. Failures go to the log; /api/status shows what's unpushed.
+    """
+    if not has_hub():
+        return None
+    ref = f"refs/heads/{HUB_BRANCH}"
+    try:
+        r = git("push", "--quiet", HUB_REMOTE, f"{ref}:{ref}", check=False, timeout=30)
+    except subprocess.TimeoutExpired:
+        print(f"{datetime.now().isoformat(timespec='seconds')} hub push timed out", flush=True)
+        return False
+    if r.returncode != 0:
+        print(f"{datetime.now().isoformat(timespec='seconds')} hub push failed: {r.stderr.strip()}", flush=True)
+        return False
+    return True
+
+
+def hub_state():
+    """{remote, url, unpushed}: commits on the relay's main the hub doesn't have, or None with no hub."""
+    if not has_hub():
+        return None
+    n = git("rev-list", "--count", f"refs/remotes/{HUB_REMOTE}/{HUB_BRANCH}..refs/heads/{HUB_BRANCH}", check=False)
+    return {"remote": HUB_REMOTE, "url": git("remote", "get-url", HUB_REMOTE).stdout.strip(),
+            "unpushed": int(n.stdout) if n.returncode == 0 else None}
+
+
 def commit(paths, subject, message=None):
     """Commit only the given relay paths, retrying briefly if another writer holds the index lock."""
     paths = [paths] if isinstance(paths, str) else list(paths)
@@ -478,6 +515,7 @@ def commit(paths, subject, message=None):
         add = git("add", "--", *paths, check=False)
         done = add.returncode == 0 and git("commit", "-q", "-m", subject, *extra, "--", *paths, check=False)
         if done and done.returncode == 0:
+            push_hub()
             return git("rev-parse", "--short", "HEAD").stdout.strip()
         err = (add.stderr + (done.stderr if done else "")).strip()
         if "index.lock" not in err:

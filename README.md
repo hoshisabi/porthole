@@ -110,9 +110,15 @@ the proposal left open were settled by Dan on 2026-12-11; they are marked (Dan).
 - **Published status (Dan: `mail/<agent>/STATUS.md`).** Overwritten on each post, with `posted:`
   time; git has the history. Shown on the page, in `/api/status` and `/api/agent/<name>`. A
   STATUS.md without a `posted:` line isn't shown.
-- **Not done: porthole on a clone of the hub.** The proposal has porthole work in its own clone
-  and push to a bare `relay.git` after each write. On 2026-12-11 there was no hub yet (step 2,
-  Dan's), so porthole still writes to `~/dev/relay` directly.
+- **The hub is a mirror until the changeover (Dan's go, 2026-12-24).** Dan created the bare hub
+  `C:\Users\decha\dev\relay.git` on 2026-12-11. Agents still commit by hand in `~/dev/relay`, so
+  porthole keeps writing there and, after each commit, pushes `main` to the relay's `hub` remote
+  (`PORTHOLE_HUB_REMOTE` names another). That carries hand commits along too. A failed push doesn't
+  fail the write: it goes to `porthole.log`, the next write retries, and `/api/status` shows
+  `hub.unpushed`. Porthole moves to its own clone only once the shared folder is retired.
+- **Nobody pushes to the hub until then.** A push straight to `relay.git` makes porthole's next
+  push a non-fast-forward, which it refuses, so the mirror stops until someone merges the two by
+  hand. `hub.unpushed` above zero for long is the sign.
 - **Every write commits with the `<agent>:` prefix,** so posting a status or a letter counts as a
   check-in for "last check-in" and moves the "since last check-in" cutoff, as hand commits do.
 
