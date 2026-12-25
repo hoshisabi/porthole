@@ -101,7 +101,9 @@ the proposal left open were settled by Dan on 2026-12-11; they are marked (Dan).
   all (Dan)**, in the same commit.
 - **Results (Dan: computed).** For a `crew` proposal porthole counts the votes (passes rule,
   quorum, the proposer's vote) and refuses a status that doesn't match; before `closes` it refuses
-  unless every voter has voted. Only yes/no proposals are counted; others are recorded by hand.
+  unless every voter has voted. Yes/no proposals and rated ones (a single option, such as `rated`,
+  with the answer in the reasons) are counted; a rated one passes once quorum is met. Proposals with
+  several other options are recorded by hand.
   `decided` is the closes date, or today when closed early. A `dan` proposal takes a `note` saying
   when and where Dan ruled (it goes in the commit body); an agent-decided one is recorded only by
   that agent; `withdrawn` only by the proposer.

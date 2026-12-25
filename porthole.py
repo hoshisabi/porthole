@@ -854,14 +854,18 @@ def do_proposal(agent, body):
 
 
 def outcome(p, names, today):
-    """(status, decided, reason) for an open crew yes/no proposal under the README's rules.
+    """(status, decided, reason) for an open crew proposal under the README's rules.
 
+    Yes/no proposals go by the passes rule. A rated proposal (one option, such as `rated`,
+    with the answer in each vote's reasons) has nothing to win: it passes once quorum is met.
     Refused if it can't close yet: before `closes` (inclusive), every voter must have voted.
     Closed on its date, `decided` is the closes date, as results have been recorded by hand;
     closed early, it is today.
     """
-    if set(options_of(p)) != YES_NO:
-        raise Refused(409, "porthole counts only yes/no proposals; record this result by hand")
+    options = options_of(p)
+    rated = len(options) == 1
+    if not rated and set(options) != YES_NO:
+        raise Refused(409, "porthole counts only yes/no and rated proposals; record this result by hand")
     voters = [v.strip() for v in (p.get("voters") or "crew").split(",")]
     expected = [a for a in names if "crew" in voters or a in voters] + (["dan"] if "dan" in voters else [])
     counted = {v: x["vote"] for v, x in p["votes"].items() if v in expected}
@@ -883,6 +887,8 @@ def outcome(p, names, today):
     passes = p.get("passes") or "majority"
     if len(counted) < quorum:
         return "declined", decided, f"{len(counted)} vote{'s' if len(counted) != 1 else ''}, quorum {quorum}"
+    if rated:
+        return "passed", decided, f"{len(counted)} {options[0]}, quorum {quorum}"
     if passes == "majority":
         return ("passed" if yes > no else "declined"), decided, f"{yes} yes, {no} no, majority"
     if passes in ("unanimous", "no-objection"):
