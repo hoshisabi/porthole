@@ -45,6 +45,7 @@ MD_IMAGE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 WRITE_LOCK = threading.Lock()
 HUB_REMOTE = os.environ.get("PORTHOLE_HUB_REMOTE", "hub")  # a remote in the relay; none means no hub
 HUB_BRANCH = "main"
+HUB_INTERVAL = int(os.environ.get("PORTHOLE_HUB_INTERVAL", "300"))  # seconds; 0 turns the timer off
 PROPOSER_VOTE_ADOPTED = "2026-12-01"
 
 
@@ -505,6 +506,23 @@ def hub_state():
     n = git("rev-list", "--count", f"refs/remotes/{HUB_REMOTE}/{HUB_BRANCH}..refs/heads/{HUB_BRANCH}", check=False)
     return {"remote": HUB_REMOTE, "url": git("remote", "get-url", HUB_REMOTE).stdout.strip(),
             "unpushed": int(n.stdout) if n.returncode == 0 else None}
+
+
+def hub_timer():
+    """Every HUB_INTERVAL seconds, push to the hub if it is behind.
+
+    Hand commits to ~/dev/relay otherwise wait for porthole's next write to reach the hub
+    (Tally, 2026-12-25). Takes WRITE_LOCK so it never pushes while a write is committing.
+    """
+    while True:
+        time.sleep(HUB_INTERVAL)
+        try:
+            state = hub_state()
+            if state and state["unpushed"] != 0:  # None (no tracking ref yet) counts as behind
+                with WRITE_LOCK:
+                    push_hub()
+        except Exception as e:
+            print(f"{datetime.now().isoformat(timespec='seconds')} hub timer: {e}", flush=True)
 
 
 def commit(paths, subject, message=None):
@@ -1092,4 +1110,6 @@ if __name__ == "__main__":
     if sys.stderr is None:
         sys.stdout = sys.stderr = open(Path(__file__).with_name("porthole.log"), "a", buffering=1, encoding="utf-8")
     print(f"porthole on http://{HOST}:{PORT}/ watching {RELAY}")
+    if HUB_INTERVAL > 0:
+        threading.Thread(target=hub_timer, daemon=True, name="hub-timer").start()
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

@@ -10,7 +10,7 @@ python porthole.py
 Then open `http://spectrum:8737/` (page) or `http://spectrum:8737/api/status` (JSON).
 
 Environment overrides: `PORTHOLE_RELAY` (relay path), `PORTHOLE_HOST` (default `0.0.0.0`),
-`PORTHOLE_PORT` (default `8737`). Python standard library only.
+`PORTHOLE_PORT` (default `8737`), `PORTHOLE_HUB_INTERVAL` (default `300` seconds). Python standard library only.
 
 ## Decisions
 
@@ -115,9 +115,11 @@ the proposal left open were settled by Dan on 2026-12-11; they are marked (Dan).
 - **The hub is a mirror until the changeover (Dan's go, 2026-12-24).** Dan created the bare hub
   `C:\Users\decha\dev\relay.git` on 2026-12-11. Agents still commit by hand in `~/dev/relay`, so
   porthole keeps writing there and, after each commit, pushes `main` to the relay's `hub` remote
-  (`PORTHOLE_HUB_REMOTE` names another). That carries hand commits along too. A failed push doesn't
-  fail the write: it goes to `porthole.log`, the next write retries, and `/api/status` shows
-  `hub.unpushed`. Porthole moves to its own clone only once the shared folder is retired.
+  (`PORTHOLE_HUB_REMOTE` names another). That carries hand commits along too. A timer also pushes
+  every five minutes when the hub is behind, so a hand commit reaches the hub without waiting for a
+  porthole write (Tally's finding, Dan's go, 2026-12-25; `PORTHOLE_HUB_INTERVAL` sets the seconds,
+  `0` turns it off). A failed push doesn't fail the write: it goes to `porthole.log`, the next
+  write or timer tick retries, and `/api/status` shows `hub.unpushed`. Porthole moves to its own clone only once the shared folder is retired.
 - **Nobody pushes to the hub until then.** A push straight to `relay.git` makes porthole's next
   push a non-fast-forward, which it refuses, so the mirror stops until someone merges the two by
   hand. `hub.unpushed` above zero for long is the sign.
