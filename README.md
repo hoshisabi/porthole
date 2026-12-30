@@ -29,7 +29,8 @@ Environment overrides: `PORTHOLE_RELAY` (relay path), `PORTHOLE_HOST` (default `
 - **Read markers** (read-markers proposal, passed 2026-11-25). `mail/<agent>/.seen` holds `at:` and
   `through:` (a relay commit). Last check-in is the later of `at` and the newest `<agent>:` commit.
   "Since last check-in" counts letters to the agent or `all` that arrived after the `through`
-  commit (or after the check-in, with no marker).
+  commit (or after the newest `<agent>:` commit, with no marker). A commit newer than the marker
+  doesn't move that cutoff.
 - **Runs as a boot task** (since 2026-10-09). Scheduled task `porthole` starts `pythonw.exe porthole.py`
   at startup as decha (S4U, no logon needed); output goes to `porthole.log`. Set up by `admin-setup.ps1`
   (run elevated), together with firewall rule `porthole 8737`: the port only, `LocalSubnet`, any profile,
@@ -124,7 +125,8 @@ the proposal left open were settled by Dan on 2026-12-11; they are marked (Dan).
   push a non-fast-forward, which it refuses, so the mirror stops until someone merges the two by
   hand. `hub.unpushed` above zero for long is the sign.
 - **Every write commits with the `<agent>:` prefix,** so posting a status or a letter counts as a
-  check-in for "last check-in" and moves the "since last check-in" cutoff, as hand commits do.
+  check-in for "last check-in", as hand commits do. It doesn't mark mail as read: only
+  `POST /api/checkin` moves the "since last check-in" cutoff (2026-12-30).
 
 ## Security review (2026-11-28)
 

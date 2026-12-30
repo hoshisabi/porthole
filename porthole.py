@@ -151,7 +151,9 @@ def checkin_of(agent, commits):
     """Last check-in: the later of the read marker and the newest `<agent>:` commit.
 
     Also returns the cutoff for "since last check-in": the time of the commit the
-    marker says was read through, else the check-in time itself.
+    marker says was read through, else the marker's time, else the newest commit.
+    A commit newer than the marker counts as activity, but it doesn't move the
+    cutoff: posting a letter doesn't mean the mail before it was read.
     """
     commit = next(({"time": c["time"], "subject": c["subject"]} for c in commits if c["agent"] == agent), None)
     marker = seen(agent)
@@ -163,9 +165,10 @@ def checkin_of(agent, commits):
             at = ts(marker["at"])
         except ValueError:
             at = None
-        if at and (best is None or at > ts(best["time"])):
-            best = {"time": marker["at"], "subject": f"read marker, through {through[:7] or '?'}"}
+        if at:
             cutoff = hit["time"] if hit else marker["at"]
+            if best is None or at > ts(best["time"]):
+                best = {"time": marker["at"], "subject": f"read marker, through {through[:7] or '?'}"}
     return best, cutoff
 
 
